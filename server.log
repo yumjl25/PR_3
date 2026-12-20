@@ -1,0 +1,41 @@
+Database structure ready
+Server started on port 8080
+Worker pool started
+Write worker started
+Server stopping
+Server stopped
+Database structure ready
+Server started on port 8080
+Worker pool started
+Write worker started
+Server stopping
+Server stopped
+Database structure ready
+Server started on port 8080
+Worker pool started
+Write worker started
+Server stopping
+Server stopped
+Database structure ready
+Server started on port 8080
+Worker pool started
+Write worker started
+Server stopping
+Server stopped
+Database structure ready
+Server started on port 8080
+Worker pool started
+Write worker started
+Client connected
+Server stopping
+Client disconnected
+Server stopped
+Database structure ready
+Server started on port 8080
+Worker pool started
+Write worker started
+Client connected
+Message received: {"database":"Schema 1","collection":"users","operation":"find","query":{}}
+Client disconnected
+Server stopping
+Server stopped

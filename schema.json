@@ -1,0 +1,25 @@
+
+{
+    "name": "Schema 1",
+    "tuples_limit": 1000,
+    "structure": {
+        "test": {
+            "id": "int",
+            "address": {
+                "city": "str",
+                "house": "int"
+            },
+            "tags": "array"
+        },
+        "users": {
+            "id": "int",
+            "name": "str",
+            "age": "int"
+        },
+        "logs": {
+            "id": "int",
+            "message": "str",
+            "timestamp": "time_stamp"
+        }
+    }
+}
