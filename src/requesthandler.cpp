@@ -53,6 +53,13 @@ string RequestHandler::handleRequest(const string& request){
         return createResponse(false, "Request must be an object");
     }
 
+    if (root->find("events") && !root->find("operation")){
+        string response = handleAgentBatch(root);
+
+        delete root;
+        return response;
+    }
+
     JsonValue* database = root->find("database");
     JsonValue* collection = root->find("collection");
     JsonValue* operation = root->find("operation");
@@ -224,4 +231,68 @@ string RequestHandler::handleRequest(const string& request){
 
     delete root;
     return response;
+}
+
+string RequestHandler::handleAgentBatch(JsonValue* root){
+    JsonValue* agent = root->find("agent_id");
+    JsonValue* time = root->find("timestamp");
+    JsonValue* events = root->find("events");
+
+    if (!agent || agent->getType() != JSON_STRING || agent->getValue().empty()){
+        return createResponse(false, "Invalid agent_id");
+    }
+
+    if (!time || time->getType() != JSON_STRING || time->getValue().empty()){
+        return createResponse(false, "Invalid batch timestamp");
+    }
+
+    if (!events || events->getType() != JSON_ARRAY || !events->getChild()){
+        return createResponse(false, "Expected non-empty events array");
+    }
+
+    const char* fields[] = {"timestamp", "hostname", "source", "event_type", "severity", "user", "process", "command", "raw_log"};
+    int count = 0;
+
+    for (JsonValue* event = events->getChild(); event; event = event->getNext()){
+        if (++count > 100){
+            return createResponse(false, "Batch too large");
+        }
+
+        if (event->getType() != JSON_OBJECT || event->find("agent_id")){
+            createResponse(false, "Invalid event " + to_string(count));
+        }
+
+        for (const char* name : fields){
+            JsonValue* field = event->find(name);
+            if (!field || field->getType() != JSON_STRING){
+                return createResponse(false, "Invalid event " + to_string(count) + ": " + name);
+            }
+        }
+
+        int total = 0;
+
+        for (JsonValue* field = event->getChild(); field; field = field->getNext()){
+            total++;
+        }
+
+        if (total != 9 || event->find("timestamp")->getValue().empty()){
+            return createResponse(false, "Invalid event " + to_string(count));
+        }
+
+        JsonValue* id = new JsonValue(agent->getValue());
+        id->setKey("agent_id");
+        event->addChild(id);
+    }
+
+    int inserted = storage->insertMany("security_events", events);
+
+    if (inserted < 0){
+        return createResponse(false, "Insert failed");
+    }
+
+    if (inserted != count){
+        return createResponse(false, "Incomplete insert", inserted);
+    }
+
+    return createResponse(true, "Events inserted", inserted);
 }

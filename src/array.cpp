@@ -1,6 +1,7 @@
 #include "array.hpp"
 #include <iostream>
 #include <fstream>
+#include <utility>
 
 using namespace std;
 
@@ -142,4 +143,10 @@ void Array::loadFromText(const std::string& filename) {
         }
     }
     file.close();
+}
+
+void Array::swap(Array& other) noexcept{
+    std::swap(data, other.data);
+    std::swap(size, other.size);
+    std::swap(capacity, other.capacity);
 }

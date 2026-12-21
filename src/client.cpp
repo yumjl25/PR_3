@@ -13,9 +13,7 @@ using namespace std;
 Client::Client(const string& host, uint16_t port) : clientSocket(-1), host(host), port(port) {}
 
 Client::~Client(){
-    if (clientSocket != -1){
-        close(clientSocket);
-    }
+    disconnect();
 }
 
 bool Client::connectToServer(){
@@ -59,8 +57,7 @@ bool Client::connectToServer(){
     if (!Protocol::setTimeout(clientSocket, 60)){
         cerr << "Failed to set socket timeout" << endl;
 
-        close(clientSocket);
-        clientSocket = -1;
+        disconnect();
 
         return false;
     }
@@ -69,12 +66,29 @@ bool Client::connectToServer(){
     return true;
 }
 
+void Client::disconnect(){
+    if (clientSocket != -1){
+        close(clientSocket);
+        clientSocket = -1;
+    }
+}
+
+bool Client::reconnect(){
+    disconnect();
+    return connectToServer();
+}
+
 bool Client::sendMessage(const string& message){
     if (clientSocket == -1){
         return false;
     }
 
-    return Protocol::sendMessage(clientSocket, message);
+    if (!Protocol::sendMessage(clientSocket, message)){
+        disconnect();
+        return false;
+    }
+
+    return true;
 }
 
 bool Client::receiveMessage(string& message){
@@ -82,5 +96,10 @@ bool Client::receiveMessage(string& message){
         return false;
     }
 
-    return Protocol::receiveMessage(clientSocket, message);
+    if (!Protocol::receiveMessage(clientSocket, message)){
+        disconnect();
+        return false;
+    }
+
+    return true;
 }

@@ -10,6 +10,7 @@ class RequestHandler{
 private:
     Schema* schema;
     Storage* storage;
+    std::string handleAgentBatch(JsonValue* root);
 public:
     RequestHandler(Schema* schema, Storage* storage);
     std::string handleRequest(const std::string& request);

@@ -6,7 +6,7 @@
 template <typename T>
 class RingBuffer{
 private:
-    T* data
+    T* data;
     int capacity;
     int head;
     int tail;
@@ -65,6 +65,16 @@ public:
     int getCapacity() const {
         return capacity;
     }
+
+    bool peek(int offset, T& out) const{
+    if (offset < 0 || offset >= size){
+        return false;
+    }
+
+    out = data[(head + static_cast<unsigned>(offset)) % capacity];
+
+    return true;
+}
 };
 
 #endif

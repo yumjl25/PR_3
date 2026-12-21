@@ -242,7 +242,7 @@ bool Server::isWriteRequest(const string& message){
     if (root == nullptr) return false;
 
     JsonValue* operation = root->find("operation");
-    bool result = false;
+    bool result = !operation && root->find("events");
 
     if (operation != nullptr && operation->getType() == JSON_STRING){
         string op = operation->getValue();

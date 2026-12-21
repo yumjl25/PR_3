@@ -1,0 +1,25 @@
+server:
+  host: "127.0.0.1"
+  port: 8080
+
+logging:
+  agent_id: "agent-ubuntu-01"
+  sources:
+    - auditd
+    - syslog
+    - auth
+    - bash_history
+  send_interval: 30
+  batch_size: 100
+
+buffer:
+  capacity: 1000
+
+network:
+  reconnect_interval: 5
+
+filters:
+  exclude_processes:
+    - siem-agent
+  exclude_severity:
+    - debug

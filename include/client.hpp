@@ -15,6 +15,9 @@ public:
     ~Client();
 
     bool connectToServer();
+    void disconnect();
+    bool reconnect();
+
     bool sendMessage(const std::string& mesage);
     bool receiveMessage(std::string& message);
 

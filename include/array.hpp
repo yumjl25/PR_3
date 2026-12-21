@@ -31,6 +31,7 @@ public:
     void loadFromBinary(const std::string& filename);
     void saveToText(const std::string& filename) const;
     void loadFromText(const std::string& filename);
+    void swap(Array& other) noexcept;
 };
 
 #endif
