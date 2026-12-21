@@ -3,6 +3,8 @@
 #include "ringbuffer.hpp"
 #include "jsonparser.hpp"
 #include <iostream>
+#include "sender.hpp"
+#include "eventfilter.hpp"
 
 using namespace std;
 
@@ -33,21 +35,27 @@ int main(int argc, char* argv[]){
     event.source = "syslog";
     event.eventType = "agent_test";
     event.severity = "low";
-    event.process = "siem_agent";
+    event.process = "test_app";
     event.rawLog = "Test event";
 
     Event result;
-
-    if (!buffer.push(event) || !buffer.pop(result)){
-        cerr << "Buffer test failed" << endl;
+    if (!EventFilter::accepts(event, config)){
+        cout << "Event filtered" << endl;
+        return 0;
+    }
+    
+    if (!buffer.push(event)){
         return 1;
     }
 
-    JsonValue* json = result.toJson();
+    Sender sender(config);
 
-    cout << JsonParser::stringify(json) << endl;
+    if (!sender.sendBatch(buffer, error)){
+        cerr << error << ", remaining: " << buffer.getSize() << endl;
+        return 1;
+    }
 
-    delete json;
+    cout << "Confirmed: 1, remaining: " << buffer.getSize() << endl;
 
     return 0;
 }

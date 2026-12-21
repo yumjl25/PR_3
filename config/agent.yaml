@@ -21,5 +21,6 @@ network:
 filters:
   exclude_processes:
     - siem-agent
+    - siem_agent
   exclude_severity:
     - debug

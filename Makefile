@@ -25,8 +25,10 @@ AGENT_SRC = src/agent_main.cpp \
             src/configparser.cpp \
             src/array.cpp \
             src/event.cpp \
-            src/document.cpp \
-            src/jsonparser.cpp
+            src/eventfilter.cpp \
+            src/sender.cpp \
+            src/client.cpp \
+            $(COMMON_SRC)
 
 SERVER_OBJ = $(SERVER_SRC:.cpp=.o)
 CLIENT_OBJ = $(CLIENT_SRC:.cpp=.o)
