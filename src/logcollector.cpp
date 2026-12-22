@@ -1,183 +1,177 @@
+#include "fileposition.hpp"
 #include "logcollector.hpp"
-#include "directorywatch.hpp"
-#include "eventfilter.hpp"
 #include "logparser.hpp"
+#include "eventfilter.hpp"
 #include "sender.hpp"
-
-#include <charconv>
+#include "directorywatch.hpp"
+#include <sys/stat.h>
+#include <sys/file.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <fstream>
 #include <iostream>
-#include <unistd.h>
+#include <charconv>
+#include <cstdio>
 
 using namespace std;
 
 struct Source{
-    string name;
-    string path;
-    streamoff offset = 0;
-    time_t historyTime = 0;
+    string name, path, state;
+    FilePosition pos;
+    int fd = -1;
+    ~Source(){ if (fd >= 0) close(fd); }
+
+    bool openFile(){
+        string target = path;
+        struct stat old{};
+        if (pos.inode && stat((path + ".1").c_str(), &old) == 0 && pos.matches(old)){
+            target += ".1";
+        }
+        fd = open(target.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+        if (fd < 0) return errno == ENOENT;
+        struct stat st{};
+        if (fstat(fd, &st) || !S_ISREG(st.st_mode)) return false;
+        if (!pos.matches(st)){
+            pos = {st.st_dev, st.st_ino, 0};
+            return pos.save(state);
+        }
+        return true;
+    }
 };
 
-static string fileName(const string& name){
-    if (name == "syslog") return "syslog";
-    if (name == "auth") return "auth.log";
-    if (name == "auditd") return "audit.log";
-    if (name == "bash_history") return ".bash_history";
-
-    return "";
-}
-
-static bool readHistoryTime(const string& line, time_t& stamp){
-
-    if (line.size() < 2 || line[0] != '#'){
-        return false;
+static int collect(Source& s, const AgentConfig& cfg, Sender& sender, const LogParser& parser, RingBuffer<Event>& buffer){
+    if (s.fd < 0 && !s.openFile()) return -1;
+    if (s.fd < 0) return 0;
+    struct stat st{};
+    if (fstat(s.fd, &st)) return -1;
+    if (st.st_size < s.pos.offset){
+        s.pos.offset = 0;
+        if (!s.pos.save(s.state)) return -1;
     }
-
-    time_t value{};
-
-    const char* end = line.data() + line.size();
-
-    auto result = from_chars(line.data() + 1, end, value);
-
-    if (result.ec != errc{} || result.ptr != end || value <= 0){
-        return false;
-    }
-
-    stamp = value;
-
-    return true;
-}
-
-static bool collect(Source& source, const AgentConfig& config, const LogParser& parser, RingBuffer<Event>& buffer){
-    ifstream file(source.path);
-
-    if (!file){
-        return errno == ENOENT;
-    }
-
-    file.seekg(source.offset);
-
-    if (!file){
-        return false;
-    }
-
+    off_t cursor = s.pos.offset, complete = cursor;
     string line;
-
-    while (!buffer.isFull() && buffer.getSize() < config.batchSize && getline(file, line)){
-        if (file.eof()){
-            break;
-        }
-
-        source.offset = file.tellg();
-
-        if (source.offset < 0){
-            return false;
-        }
-
-        if (source.name == "bash_history" && readHistoryTime(line, source.historyTime)){
-            continue;
-        }
-
-        Event event;
-
-        bool parsed = parser.parse(source.name, line, event, source.historyTime);
-
-        source.historyTime = 0;
-
-        if (!parsed){
-            if (!line.empty()){
-                cerr << "Unrecognized record in " << source.name << endl;
+    time_t historyTime = 0;
+    char block[8192];
+    bool full = false;
+    while (!full && cursor < st.st_size){
+        ssize_t n = pread(s.fd, block, sizeof(block), cursor);
+        if (n < 0) return -1;
+        if (!n) break;
+        for (ssize_t i = 0; i < n; i++){
+            ++cursor;
+            if (block[i] != '\n'){
+                if (line.size() >= 65536){
+                    cerr << "Oversized record in " << s.name << endl;
+                    return -1;
+                }
+                line += block[i];
+                continue;
             }
-
-            continue;
-        }
-
-        if (EventFilter::accepts(event, config)){
-            buffer.push(event);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (s.name == "bash_history" && line.size() > 1 && line[0] == '#'){
+                time_t stamp{};
+                auto r = from_chars(line.data()+1, line.data()+line.size(), stamp);
+                if (r.ec == errc{} && r.ptr == line.data()+line.size() && stamp > 0){
+                    historyTime = stamp;
+                    line.clear();
+                    continue;
+                }
+            }
+            Event e;
+            if (parser.parse(s.name, line, e, historyTime)){
+                if (EventFilter::accepts(e, cfg)) buffer.push(e);
+            }else if (!line.empty()){
+                cerr << "Skipped unrecognized " << s.name << " record at " << complete << endl;
+            }
+            historyTime = 0;
+            line.clear();
+            complete = cursor;
+            full = buffer.isFull() || buffer.getSize() >= cfg.batchSize;
+            if (full) break;
         }
     }
 
-    return !file.bad();
+    int pending = buffer.getSize();
+    if (pending > 0){
+        string error;
+        while (!sender.sendBatch(buffer, error)){
+            cerr << error << ", retaining position for " << s.name << endl;
+            sleep(cfg.reconnectInterval);
+        }
+    }
+    if (complete != s.pos.offset){
+        s.pos.offset = complete;
+        if (!s.pos.save(s.state)) return -1;
+    }
+    if (pending > 0) cout << s.name << " confirmed: " << pending << endl;
+    if (full) return 1;
+    struct stat current{};
+    if (!stat(s.path.c_str(), &current) && !s.pos.matches(current)){
+        if (fstat(s.fd, &st)) return -1;
+        if (st.st_size > cursor) return 1;
+        close(s.fd);
+        s.fd = -1;
+        s.pos = {};
+        return 1;
+    }
+    return 0;
 }
 
-int LogCollector::run(const AgentConfig& config, const string& directory){
+int LogCollector::run(const AgentConfig& cfg, const string& dir){
+    string state = dir + "/.siem-state";
+    if (mkdir(state.c_str(), 0700) && errno != EEXIST){
+        perror("state directory");
+        return 1;
+    }
+    int lock = open(state.c_str(), O_DIRECTORY | O_NOFOLLOW | O_RDONLY);
+    if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB)){
+        perror("state lock");
+        if (lock >= 0) close(lock);
+        return 1;
+    }
     DirectoryWatch watch;
-
-    if (!watch.start(directory)){
+    if (!watch.start(dir)){
         perror("inotify");
+        close(lock);
         return 1;
     }
 
     Source sources[4];
-
     int count = 0;
     string name;
-
-    for (int i = 0; i < config.sources.getSize(); i++){
-        config.sources.get(i, name);
-
+    int status = 0;
+    for (int i = 0; i < cfg.sources.getSize(); i++){
+        cfg.sources.get(i, name);
         bool duplicate = false;
-
-        for (int j = 0; j < count; j++){
-            if (sources[j].name == name){
-                duplicate = true;
-            }
-        }
-
+        for (int j = 0; j < count; j++) if (sources[j].name == name) duplicate = true;
         if (duplicate) continue;
-
-        if (count == 4 || fileName(name).empty()){
-            return 1;
-        }
-
-        sources[count].name = name;
-
-        sources[count].path = directory + "/" + fileName(name);
-        count++;
+        if (count == 4){ status = 1; break; }
+        Source& s = sources[count++];
+        s.name = name;
+        string file = name == "auditd" ? "audit.log" : name == "auth" ? "auth.log" :
+                      name == "bash_history" ? ".bash_history" : "syslog";
+        s.path = dir + "/" + file;
+        s.state = state + "/" + name;
+        if (!s.pos.load(s.state)){ cerr << "Invalid state: " << name << endl; status = 1; break; }
     }
 
+    Sender sender(cfg);
     LogParser parser;
-    Sender sender(config);
-    RingBuffer<Event> buffer(config.bufferCapacity);
-
-    cout << "Watching " << directory << ", sources: " << count << endl;
-
-    int first = 0;
-
-    while (true){
+    RingBuffer<Event> buffer(cfg.bufferCapacity);
+    if (!status) cout << "Watching " << dir << ", sources: " << count << endl;
+    while (!status){
+        bool more = false;
         for (int i = 0; i < count; i++){
-            Source& source = sources[(first + i) % count];
-
-            if (!collect(source, config, parser, buffer)){
-                cerr << "Read error: " << source.path << endl;
-                return 1;
-            }
-
-            if (buffer.isFull() || buffer.getSize() >= config.batchSize){
-                break;
-            }
+            int result = collect(sources[i], cfg, sender, parser, buffer);
+            if (result < 0){ cerr << "Read/state error: " << sources[i].path << endl; status = 1; break; }
+            more |= result == 1;
         }
-
-        int pending = buffer.getSize();
-
-        if (pending > 0){
-            string error;
-
-            while (!sender.sendBatch(buffer, error)){
-                cerr << error << ", remaining: " << buffer.getSize() << endl;
-
-                sleep(config.reconnectInterval);
-            }
-
-            cout << "Confirmed: " << pending << endl;
-
-            first = (first + 1) % count;
-
-            continue;
-        }
+        if (status || more) continue;
         if (!watch.waitForChange(1000)){
-            perror("inotify");
-            return 1;
+            perror("watch directory");
+            status = 1;
         }
     }
+    close(lock);
+    return status;
 }
