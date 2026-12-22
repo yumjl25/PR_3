@@ -1,0 +1,1 @@
+type=SYSCALL msg=audit(1797947331.771:349): uid=1001 comm="demo" success=yes

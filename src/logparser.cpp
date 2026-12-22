@@ -83,7 +83,7 @@ struct HeaderPattern{
     regex_t pattern{};
 
     bool ready = regcomp(&pattern,
-        R"(^([0-9][^ ]+|[A-Za-z]{3} +[0-9]{1,2} [0-9:]{8}) +([^ ]+) +([[:alnum:]_.@/-]+)(\[[0-9]+\])?: *(.*)$)",
+        R"(^([0-9][^ ]+|[A-Za-z]{3} +[0-9]{1,2} [0-9:]{8}) +([^ ]+) +([[:alnum:]_.@/-]+|\([[:alnum:]_.@/-]+\))(\[[0-9]+\]|\])?: *(.*)$)",
         REG_EXTENDED) == 0;
 
     ~HeaderPattern(){
@@ -107,6 +107,9 @@ bool LogParser::systemLine(const string& line, Event& e){
     e.timestamp = normalize(part(1));
     e.hostname = part(2);
     e.process = part(3);
+    if (e.process.front() == '('){
+        e.process = e.process.substr(1, e.process.size() - 2);
+    }
 
     string msg = part(5);
 
@@ -130,17 +133,21 @@ bool LogParser::systemLine(const string& line, Event& e){
                 e.severity = "medium";
             }
         }
-    }else if (e.process == "sudo" && msg.find("pam_unix(sudo:session): ") == 0){
-        const string opened = "pam_unix(sudo:session): session opened for user ";
+    }else if (msg.find("pam_unix(") == 0 && msg.find(":session): ") != string::npos){
+        const string prefix = msg.substr(0, msg.find(":session): ") + 11);
 
-        const string closed = "pam_unix(sudo:session): session closed for user ";
+        const string opened = prefix + "session opened for user ";
+
+        const string closed = prefix + "session closed for user ";
 
         bool opening = msg.find(opened) == 0;
 
         if (opening || msg.find(closed) == 0){
+
             size_t start = opening ? opened.size() : closed.size();
 
             e.user = msg.substr(start, msg.find_first_of(" (", start) - start);
+
             e.eventType = opening ? "session_opened" : "session_closed";
         }
     }else if (e.process == "sudo" && msg.find("COMMAND=") != string::npos){
@@ -294,4 +301,35 @@ bool LogParser::auditLine(const string& line, Event& e){
     }
 
     return !e.eventType.empty() && !e.timestamp.empty();
+}
+
+bool LogParser::parse(const string& source, const string& line, Event& event, time_t history_time) const {
+    if (line.empty()) return false;
+
+    Event e;
+
+    e.source = source;
+    e.rawLog = line;
+    e.hostname = host;
+    e.severity = "low";
+
+    if (source == "bash_history"){
+        e.timestamp = utc(history_time ? history_time : time(nullptr));
+        
+        e.eventType = "shell command";
+        e.process = "bash";
+        e.command = line;
+    }else if (source == "auditd"){
+        if (!auditLine(line, e)){
+            return false;
+        }
+    }else if (source == "syslog" || source == "auth"){
+        if (!systemLine(line, e)){
+            return false;
+        }
+    }else{
+        return false;
+    }
+    event = e;
+    return true;
 }

@@ -5,16 +5,27 @@
 #include <iostream>
 #include "sender.hpp"
 #include "eventfilter.hpp"
+#include "logcollector.hpp"
 
 using namespace std;
 
 int main(int argc, char* argv[]){
-    if (argc > 2){
-        cerr << "Usage: ./siem_agent [config.yaml]" << endl;
+    bool watch = argc >= 2 &&
+                 string(argv[1]) == "--watch";
+
+    if (watch ? (argc < 3 || argc > 4) : argc > 2){
+        cerr << "Usage: ./siem_agent "
+             << "[--watch DIRECTORY] [config.yaml]"
+             << endl;
+
         return 1;
     }
 
-    string path = argc == 2 ? argv[1] : "config/agent.yaml";
+    string path = "config/agent.yaml";
+
+    if (argc == (watch ? 4 : 2)){
+        path = argv[argc - 1];
+    }
 
     AgentConfig config;
     string error;
@@ -22,6 +33,10 @@ int main(int argc, char* argv[]){
     if (!ConfigParser::loadFromFile(path, config, error)){
         cerr << error << endl;
         return 1;
+    }
+
+    if (watch){
+        return LogCollector::run(config, argv[2]);
     }
 
     cerr << "Test mode: " << config.agentId << ", sources: " << config.sources.getSize() << endl;
