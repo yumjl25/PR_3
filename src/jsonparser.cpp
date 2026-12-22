@@ -2,6 +2,7 @@
 #include <cctype>
 #include <climits>
 #include <cstdint>
+#include <charconv>
 
 using namespace std;
 
@@ -37,6 +38,27 @@ bool JsonParser::parseString(const string& json, size_t& pos, string& result){
                 case 'r': result += '\r'; break;
                 case 'b': result += '\b'; break;
                 case 'f': result += '\f'; break;
+                case 'u': {
+                    if (json.size() - pos < 4){
+                        return false;
+                    }
+
+                    unsigned int code = 0;
+
+                    const char* p = json.data() + pos;
+
+                    auto r = from_chars(p, p + 4, code, 16);
+
+                    if (r.ec != errc{} || r.ptr != p + 4 || code > 127){
+                        return false;
+                    }
+
+                    result += static_cast<char>(code);
+                    pos += 4;
+
+                    break;
+                }
+                
                 default: return false;
             }
         }else{
