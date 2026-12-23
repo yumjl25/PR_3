@@ -32,6 +32,7 @@ AGENT_SRC = src/agent_main.cpp \
             src/directorywatch.cpp \
             src/eventfilter.cpp \
             src/sender.cpp \
+            src/senderworker.cpp \
             src/client.cpp \
             $(COMMON_SRC)
 
