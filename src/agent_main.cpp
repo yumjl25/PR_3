@@ -13,18 +13,31 @@ int main(int argc, char* argv[]){
     bool watch = argc >= 2 &&
                  string(argv[1]) == "--watch";
 
-    if (watch ? (argc < 3 || argc > 4) : argc > 2){
-        cerr << "Usage: ./siem_agent "
-             << "[--watch DIRECTORY] [config.yaml]"
-             << endl;
+    bool systemMode = argc >= 2 &&
+                      string(argv[1]) == "--system";
+
+    if ((watch && (argc < 3 || argc > 4)) ||
+        (systemMode && argc > 3) ||
+        (!watch && !systemMode && argc > 2)){
+
+        cerr << "Usage:" << endl;
+        cerr << "./siem_agent [config.yaml]" << endl;
+        cerr << "./siem_agent --watch DIRECTORY [config.yaml]" << endl;
+        cerr << "./siem_agent --system [config.yaml]" << endl;
 
         return 1;
     }
 
     string path = "config/agent.yaml";
 
-    if (argc == (watch ? 4 : 2)){
-        path = argv[argc - 1];
+    if (watch && argc == 4){
+        path = argv[3];
+    }
+    else if (systemMode && argc == 3){
+        path = argv[2];
+    }
+    else if (!watch && !systemMode && argc == 2){
+        path = argv[1];
     }
 
     AgentConfig config;
@@ -37,6 +50,9 @@ int main(int argc, char* argv[]){
 
     if (watch){
         return LogCollector::run(config, argv[2]);
+    }
+    if (systemMode){
+        return LogCollector::run(config, "", true);
     }
 
     cerr << "Test mode: " << config.agentId << ", sources: " << config.sources.getSize() << endl;

@@ -13,6 +13,7 @@
 #include <iostream>
 #include <charconv>
 #include <cstdio>
+#include <cstdlib>
 
 using namespace std;
 
@@ -218,23 +219,70 @@ static int collect(Source& s, const AgentConfig& cfg, Sender& sender, const LogP
     return 0;
 }
 
-int LogCollector::run(const AgentConfig& cfg, const string& dir){
-    string state = dir + "/.siem-state";
-    if (mkdir(state.c_str(), 0700) && errno != EEXIST){
+int LogCollector::run(const AgentConfig& cfg, const string& dir, bool systemMode){
+    string home;
+
+    if (systemMode){
+        const char* value = getenv("HOME");
+
+        if (!value || value[0] != '/'){
+            cerr << "HOME is not set correctly" << endl;
+            return 1;
+        }
+
+        home = value;
+    }
+
+    string state = systemMode ? home + "/.siem-state" : dir + "/.siem-state";   
+
+        if (mkdir(state.c_str(), 0700) && errno != EEXIST){
         perror("state directory");
         return 1;
     }
+
     int lock = open(state.c_str(), O_DIRECTORY | O_NOFOLLOW | O_RDONLY);
     if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB)){
         perror("state lock");
         if (lock >= 0) close(lock);
         return 1;
     }
+
     DirectoryWatch watch;
-    if (!watch.start(dir)){
-        perror("inotify");
-        close(lock);
-        return 1;
+
+    if (systemMode){
+        if (!watch.start("/var/log")){
+            perror("/var/log");
+            close(lock);
+            return 1;
+        }
+
+        for (int i = 0; i < cfg.sources.getSize(); i++){
+            string source;
+            cfg.sources.get(i, source);
+
+            if (source == "auditd"){
+                if (!watch.addDirectory("/var/log/audit")){
+                    perror("/var/log/audit");
+                    close(lock);
+                    return 1;
+                }
+            }
+
+            if (source == "bash_history"){
+                if (!watch.addDirectory(home)){
+                    perror("Home directory");
+                    close(lock);
+                    return 1;
+                }
+            }
+        }
+    }
+    else{
+        if (!watch.start(dir)){
+            perror("inotify");
+            close(lock);
+            return 1;
+        }
     }
 
     Source sources[4];
@@ -249,16 +297,80 @@ int LogCollector::run(const AgentConfig& cfg, const string& dir){
         if (count == 4){ status = 1; break; }
         Source& s = sources[count++];
         s.name = name;
-        string file = name == "auditd" ? "audit.log" : name == "auth" ? "auth.log" : name == "bash_history" ? ".bash_history" : "syslog";
-        s.path = dir + "/" + file;
+
+        string file;
+
+        if (name == "auditd"){
+            file = "audit.log";
+        }
+        else if (name == "auth"){
+            file = "auth.log";
+        }
+        else if (name == "bash_history"){
+            file = ".bash_history";
+        }
+        else{
+            file = "syslog";
+        }
+
+        if (systemMode){
+            if (name == "auditd"){
+                s.path = "/var/log/audit/" + file;
+            }
+            else if (name == "bash_history"){
+                s.path = home + "/" + file;
+            }
+            else{
+                s.path = "/var/log/" + file;
+            }
+        }
+        else{
+            s.path = dir + "/" + file;
+        }
+
         s.state = state + "/" + name;
         if (!s.pos.load(s.state)){ cerr << "Invalid state: " << name << endl; status = 1; break; }
+
+        if (systemMode && s.pos.inode == 0){
+            struct stat info{};
+
+            if (stat(s.path.c_str(), &info) == 0){
+                if (!S_ISREG(info.st_mode)){
+                    cerr << "Invalid source: " << s.path << endl;
+                    status = 1;
+                    break;
+                }
+
+                s.pos.device = info.st_dev;
+                s.pos.inode = info.st_ino;
+                s.pos.offset = info.st_size;
+
+                if (!s.pos.save(s.state)){
+                    cerr << "Cannot save initial position: " << s.name << endl;
+                    status = 1;
+                    break;
+                }
+            }
+            else if (errno != ENOENT){
+                perror(s.path.c_str());
+                status = 1;
+                break;
+            }
+        }
     }
 
     Sender sender(cfg);
     LogParser parser;
     RingBuffer<Event> buffer(cfg.bufferCapacity);
-    if (!status) cout << "Watching " << dir << ", sources: " << count << endl;
+
+    if (!status){
+        cout << "Watching " << (systemMode ? "system logs" : dir) << ", sources: " << count << endl;
+
+        for (int i = 0; i < count; i++){
+            cout << sources[i].name << " -> " << sources[i].path << endl;
+        }
+    }
+
     while (!status){
         bool more = false;
         for (int i = 0; i < count; i++){

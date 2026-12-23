@@ -24,9 +24,7 @@ bool DirectoryWatch::start(const string& path){
         return false;
     }
 
-    int wd = inotify_add_watch(fd, path.c_str(), IN_ONLYDIR | IN_CREATE | IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE | IN_MOVE_SELF | IN_DELETE_SELF);
-
-    if (wd < 0){
+    if (!addDirectory(path)){
         int error = errno;
 
         close(fd);
@@ -37,6 +35,17 @@ bool DirectoryWatch::start(const string& path){
     }
 
     return true;
+}
+
+bool DirectoryWatch::addDirectory(const string& path){
+    if (fd < 0){
+        errno = EBADF;
+        return false;
+    }
+
+    int wd = inotify_add_watch(fd, path.c_str(), IN_ONLYDIR | IN_CREATE | IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE | IN_MOVE_SELF | IN_DELETE_SELF);
+
+    return wd >= 0;
 }
 
 bool DirectoryWatch::waitForChange(int timeoutMs){
@@ -85,3 +94,4 @@ bool DirectoryWatch::waitForChange(int timeoutMs){
 
     return true;
 }
+

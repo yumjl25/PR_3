@@ -5,7 +5,7 @@
 
 class LogCollector{
 public:
-    static int run(const AgentConfig& config, const std::string& directory);
+    static int run(const AgentConfig& config, const std::string& directory, bool systemMode = false);
 };
 
 #endif
