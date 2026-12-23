@@ -2,6 +2,7 @@
 #include "logcollector.hpp"
 #include "logparser.hpp"
 #include "eventfilter.hpp"
+#include "diskbuffer.hpp"
 #include "sender.hpp"
 #include "directorywatch.hpp"
 #include <sys/stat.h>
@@ -39,24 +40,101 @@ struct Source{
     }
 };
 
+static bool deliver(Source& s, const FilePosition& next, const AgentConfig& cfg, Sender& sender, RingBuffer<Event>& buffer){
+    int count = buffer.getSize();
+
+    string error;
+
+    while (!buffer.isEmpty()){
+
+        if (!sender.sendBatch(buffer, error)){
+            cerr << error << ", saved on disk: " << s.name << endl;
+            sleep(cfg.reconnectInterval);
+        }
+    }
+
+    if (!next.save(s.state)){
+        return false;
+    }
+
+    s.pos = next;
+
+    if (unlink((s.state + ".pending").c_str()) != 0){
+        return false;
+    }
+
+    cout << s.name << " confirmed: " << count << endl;
+
+    return true;
+}
+
 static int collect(Source& s, const AgentConfig& cfg, Sender& sender, const LogParser& parser, RingBuffer<Event>& buffer){
+    string path = s.state + ".pending";
+
+    struct stat saved{};
+
+    if (lstat(path.c_str(), &saved) == 0){
+
+        FilePosition next;
+
+        if (!S_ISREG(saved.st_mode) ||
+            !DiskBuffer::load(path, next, buffer)){
+
+            cerr << "Cannot restore " << path << endl;
+
+            return -1;
+        }
+
+        if (s.pos.device == next.device && s.pos.inode == next.inode && s.pos.offset == next.offset){
+            Event ignored;
+
+            while (buffer.pop(ignored)){}
+
+            if (unlink(path.c_str()) != 0){
+                return -1;
+            }
+        }
+        else{
+            cout << "Restoring " << s.name << ": " << buffer.getSize() << endl;
+
+            if (!deliver(s, next, cfg, sender, buffer)){
+                return -1;
+            }
+        }
+
+        return 1;
+    }
+
+    if (errno != ENOENT){
+        return -1;
+    }
+
     if (s.fd < 0 && !s.openFile()) return -1;
     if (s.fd < 0) return 0;
+
     struct stat st{};
     if (fstat(s.fd, &st)) return -1;
+
     if (st.st_size < s.pos.offset){
         s.pos.offset = 0;
+
         if (!s.pos.save(s.state)) return -1;
     }
+
     off_t cursor = s.pos.offset, complete = cursor;
+
     string line;
+
     time_t historyTime = 0;
     char block[8192];
     bool full = false;
+
     while (!full && cursor < st.st_size){
         ssize_t n = pread(s.fd, block, sizeof(block), cursor);
+
         if (n < 0) return -1;
         if (!n) break;
+
         for (ssize_t i = 0; i < n; i++){
             ++cursor;
             if (block[i] != '\n'){
@@ -79,7 +157,20 @@ static int collect(Source& s, const AgentConfig& cfg, Sender& sender, const LogP
             }
             Event e;
             if (parser.parse(s.name, line, e, historyTime)){
-                if (EventFilter::accepts(e, cfg)) buffer.push(e);
+                //if (EventFilter::accepts(e, cfg)) buffer.push(e);
+                if (EventFilter::accepts(e, cfg)){
+                    cout << "Accepted: " << e.process << endl;
+
+                    if (!buffer.push(e)){
+                        cerr << "Buffer push failed" << endl;
+                    }
+
+                    cout << "Buffer size: " << buffer.getSize() << endl;
+                }
+                else{
+                    cout << "Filtered: " << e.process
+                        << " " << e.severity << endl;
+                }
             }else if (!line.empty()){
                 cerr << "Skipped unrecognized " << s.name << " record at " << complete << endl;
             }
@@ -91,19 +182,29 @@ static int collect(Source& s, const AgentConfig& cfg, Sender& sender, const LogP
         }
     }
 
-    int pending = buffer.getSize();
-    if (pending > 0){
-        string error;
-        while (!sender.sendBatch(buffer, error)){
-            cerr << error << ", retaining position for " << s.name << endl;
-            sleep(cfg.reconnectInterval);
+    FilePosition next = s.pos;
+
+    next.offset = complete;
+
+    if (!buffer.isEmpty()){
+
+        if (!DiskBuffer::save(path, next, buffer)){
+            return -1;
+        }
+
+        if (!deliver(s, next, cfg, sender, buffer)){
+            return -1;
         }
     }
-    if (complete != s.pos.offset){
-        s.pos.offset = complete;
-        if (!s.pos.save(s.state)) return -1;
+    else if (complete != s.pos.offset){
+
+        if (!next.save(s.state)){
+            return -1;
+        }
+
+        s.pos = next;
     }
-    if (pending > 0) cout << s.name << " confirmed: " << pending << endl;
+
     if (full) return 1;
     struct stat current{};
     if (!stat(s.path.c_str(), &current) && !s.pos.matches(current)){
@@ -148,8 +249,7 @@ int LogCollector::run(const AgentConfig& cfg, const string& dir){
         if (count == 4){ status = 1; break; }
         Source& s = sources[count++];
         s.name = name;
-        string file = name == "auditd" ? "audit.log" : name == "auth" ? "auth.log" :
-                      name == "bash_history" ? ".bash_history" : "syslog";
+        string file = name == "auditd" ? "audit.log" : name == "auth" ? "auth.log" : name == "bash_history" ? ".bash_history" : "syslog";
         s.path = dir + "/" + file;
         s.state = state + "/" + name;
         if (!s.pos.load(s.state)){ cerr << "Invalid state: " << name << endl; status = 1; break; }

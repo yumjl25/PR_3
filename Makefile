@@ -28,6 +28,7 @@ AGENT_SRC = src/agent_main.cpp \
             src/logparser.cpp \
             src/logcollector.cpp \
             src/fileposition.cpp \
+            src/diskbuffer.cpp \
             src/directorywatch.cpp \
             src/eventfilter.cpp \
             src/sender.cpp \

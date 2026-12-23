@@ -13,7 +13,7 @@ private:
     int size;
     
 public:
-    explicit RingBuffer(int capacity) : data(nullptr), head(0), tail(0), size(0){
+    explicit RingBuffer(int capacity) : data(nullptr), capacity(capacity), head(0), tail(0), size(0){
         if (capacity <= 0){
             throw std::invalid_argument("RingBuffer capacity must be positive");
         }

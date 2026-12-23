@@ -1,4 +1,4 @@
-#ifndef FILEPOSTION_HPP
+#ifndef FILEPOSITION_HPP
 #define FILEPOSITION_HPP
 
 #include <string>
